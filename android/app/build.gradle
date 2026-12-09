@@ -192,6 +192,11 @@ android {
         // Perf builds only: lets simpleperf sample the app's Java/native stacks
         // from the shell. "false" (every other build) is the platform default.
         manifestPlaceholders += [perfProfileableShell: (project.findProperty('perfBuild') == 'true').toString()]
+        // AllureAndroidJUnitRunner starts/stops Allure test cases so steps and
+        // attachments (allure.properties useTestStorage=true) actually write.
+        // Plain AndroidJUnitRunner leaves lifecycle idle → "no test case running"
+        // and AllureResultsWriteException on screenshot attach.
+        testInstrumentationRunner "io.qameta.allure.android.runners.AllureAndroidJUnitRunner"
         ndk {
             abiFilters "armeabi-v7a", "arm64-v8a"
         }
@@ -242,13 +247,13 @@ android {
 }
 
 dependencies {
-    // Espresso libraries
-    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
-    androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
-    androidTestImplementation 'androidx.test.espresso:espresso-contrib:3.5.1'
-    androidTestImplementation 'androidx.test:runner:1.5.2'
-    androidTestImplementation 'androidx.test:rules:1.5.0'
-    androidTestImplementation 'androidx.test:core:1.5.0'
+    // Espresso libraries (3.7.0+ required for Android 16+/API 36+: InputManager.getInstance removed)
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    androidTestImplementation 'androidx.test.espresso:espresso-contrib:3.7.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test:rules:1.7.0'
+    androidTestImplementation 'androidx.test:core:1.7.0'
     androidTestImplementation 'org.hamcrest:hamcrest:2.2'
     androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
 
@@ -268,9 +273,9 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.0.0")
     implementation("androidx.core:core-splashscreen:1.0.0")
 
-    // Test Orchestrator + TestStorage
-    androidTestUtil "androidx.test:orchestrator:1.5.1"
-    androidTestImplementation "androidx.test.services:test-services:1.5.0"
+    // Test Orchestrator + TestStorage (androidTestUtil installs the APKs on device)
+    androidTestUtil "androidx.test:orchestrator:1.6.1"
+    androidTestUtil "androidx.test.services:test-services:1.6.0"
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

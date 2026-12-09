@@ -3,9 +3,11 @@ package com.bitpay.wallet.base
 import android.content.Intent
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import com.bitpay.wallet.pages.OnboardingPage
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -74,7 +76,6 @@ open class BaseTest {
         dismissNearbyDevicesPrompt(allow = true)
         dismissLogboxIfPresent()
         dismissDebuggerNotificationIfPresent()
-        if (!skipOnboardingHandling) handleOnboardingIfPresent()
     }
 
     @After
@@ -183,15 +184,22 @@ open class BaseTest {
         onboardingPage.clickSkip()
     }
 
-    private fun dismissNearbyDevicesPrompt(allow: Boolean) {
+    protected fun dismissNearbyDevicesPrompt(allow: Boolean) {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         val buttonId = if (allow) "permission_allow_button" else "permission_deny_button"
-        val button = listOf(
+        val packages = listOf(
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
-        ).firstNotNullOfOrNull { pkg ->
-            device.wait(Until.findObject(By.res(pkg, buttonId)), 2000)
-        } ?: return
+        )
+        val deadline = System.currentTimeMillis() + 30_000
+        var button: UiObject2? = null
+        while (button == null && System.currentTimeMillis() < deadline) {
+            button = packages.firstNotNullOfOrNull { pkg ->
+                device.findObject(By.res(pkg, buttonId))
+            }
+            if (button == null) Thread.sleep(500)
+        }
+        button ?: return
         button.click()
         device.waitForIdle()
     }
