@@ -35,6 +35,7 @@ import {processSwapRequest} from '../../../../utils/helper-methods';
 import {
   buildTransactionProposal,
   createTxProposal,
+  handleSendError,
   HARDWARE_WALLET_SIGNING_UNSUPPORTED,
   publishAndSign,
   sendCrypto,
@@ -397,6 +398,33 @@ describe('signTx', () => {
   });
 });
 
+const buildPayProProposal = (chain: string, currency: string) =>
+  dispatch(
+    buildTransactionProposal({
+      chain,
+      currency,
+      context: 'paypro',
+      payProUrl: 'https://bitpay.com/i/invoice-1',
+      payProDetails: {
+        instructions: [{toAddress: ACCOUNT_B, amount: 0, data: '0x'}],
+      },
+    } as any),
+  );
+
+describe('buildTransactionProposal for a PayPro payment', () => {
+  it('adds a gas limit buffer on an EVM chain', async () => {
+    const txp: any = await buildPayProProposal('eth', 'usdt');
+
+    expect(txp.gasLimitBuffer).toBe(10);
+  });
+
+  it('adds no gas limit buffer on a UTXO chain', async () => {
+    const txp: any = await buildPayProProposal('btc', 'btc');
+
+    expect(txp.gasLimitBuffer).toBeUndefined();
+  });
+});
+
 describe('sendCrypto', () => {
   const getState = () =>
     ({
@@ -484,5 +512,17 @@ describe('verifyIdentity', () => {
     await expect(store.dispatch(verifyIdentity())).rejects.toThrow();
 
     expect(store.getState().APP.pinModalConfig).toBe(pinModalConfig);
+  });
+});
+
+describe('handleSendError', () => {
+  it('shows the translated message for a known error code', () => {
+    const store = configureTestStore({});
+
+    store.dispatch(handleSendError({error: new Error('TX_NONCE_CONFLICT')}));
+
+    expect(store.getState().APP.bottomNotificationModalConfig?.message).toBe(
+      'Unsigned TX proposal(s) with lower or conflicting nonces exist. Please sign or reject them first.',
+    );
   });
 });

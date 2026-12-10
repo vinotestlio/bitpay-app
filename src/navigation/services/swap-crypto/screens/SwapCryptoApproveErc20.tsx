@@ -17,12 +17,15 @@ import {
 import {
   Image,
   ScrollView,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
   ViewProps,
 } from 'react-native';
+import {
+  ALL_EDGES,
+  SafeAreaView,
+} from '../../../../components/safe-area/SafeAreaView';
 import {useTheme} from '../../../../contexts';
 import {TouchableOpacity} from '@components/base/TouchableOpacity';
 import {TextAlign, SubText, BaseText} from '../../../../components/styled/Text';
@@ -95,7 +98,9 @@ const styles = StyleSheet.create({
 const SwapCryptoApproveErc20Container: React.FC<ViewProps> = ({
   style,
   ...rest
-}) => <SafeAreaView style={[styles.container, style]} {...rest} />;
+}) => (
+  <SafeAreaView style={[styles.container, style]} edges={ALL_EDGES} {...rest} />
+);
 
 const ViewContainer: React.FC<ViewProps> = ({style, ...rest}) => (
   <View style={[styles.viewContainer, style]} {...rest} />
@@ -137,7 +142,7 @@ export interface SwapCryptoApproveErc20Params {
   spenderData: {
     offerKey: string;
     offerName: string;
-    spenderKey: ThorswapProvider;
+    spenderKey: ThorswapProvider | string;
     address: string;
     amount: string;
   };
@@ -395,8 +400,9 @@ const SwapCryptoApproveErc20: React.FC = () => {
   }, [resetSwipeButton]);
 
   const exchangeName =
-    spenderData.spenderKey && ThorswapProviderNames[spenderData.spenderKey]
-      ? ThorswapProviderNames[spenderData.spenderKey]
+    spenderData.spenderKey &&
+    ThorswapProviderNames[spenderData.spenderKey as ThorswapProvider]
+      ? ThorswapProviderNames[spenderData.spenderKey as ThorswapProvider]
       : spenderData.spenderKey;
   const coinName = wallet.currencyAbbreviation.toUpperCase();
 
