@@ -166,6 +166,13 @@ jobs:
           echo "=== Android build outputs size ==="
           du -sh android/app/build 2>/dev/null || true
 
+      # Hosted runners ship cmdline-tools that only parse SDK XML v3. API 36
+      # packages need v4, so sdkmanager fetches a corrupt system-image zip.
+      # android-emulator-runner only installs its own tools (20.0 / 14742923)
+      # when this directory is missing — remove the stale ones first.
+      - name: Refresh Android cmdline-tools
+        run: rm -rf "${ANDROID_HOME}/cmdline-tools"
+
       - name: Start Android emulator and run Espresso tests
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: 75
