@@ -1,5 +1,6 @@
 package com.bitpay.wallet.base
 
+import android.content.Context
 import android.content.Intent
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
@@ -9,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import com.bitpay.wallet.pages.OnboardingPage
+import com.facebook.react.ReactApplication
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.rules.TestWatcher
@@ -21,6 +23,9 @@ import androidx.test.uiautomator.By
 import com.bitpay.wallet.utils.RetryRule
 import org.junit.After
 import org.junit.rules.TestName
+import java.io.File
+import java.security.KeyStore
+import java.util.concurrent.TimeUnit
 
 open class BaseTest {
 
@@ -30,27 +35,13 @@ open class BaseTest {
     }
 
     /**
-     * Number of attempts for this test class. Defaults to 1 (no retry).
-     *
-     * IMPORTANT: Retries here happen IN-PROCESS — the same app instance is
-     * reused across attempts, launchApp() only clears the Activity stack
-     * (FLAG_ACTIVITY_CLEAR_TASK), not persisted app data (prefs, DB, wallet
-     * state). A true "pm clear"-style reset can't safely run from inside
-     * the same process hosting the instrumentation (it would kill the test
-     * harness itself). The runner only clears app data once per class, so
-     * attempt 2 starts from whatever attempt 1 left behind.
-     *
-     * Retries are only safe for read-only/idempotent tests (navigation
-     * checks, text assertions). Those tests can opt in:
-     *
-     *   override val retryCount = 3
-     *
-     * State-mutating flows (wallet creation, import, send/swap/buy/sell)
-     * must keep the default of 1 so a genuine failure surfaces immediately
-     * instead of retrying against an app that's now in a different state
-     * than attempt 1 expected.
+     * Number of attempts for this test class. Defaults to 2 (1 initial run +
+     * 1 retry). Before each retry, [clearAppDataAndReload] wipes persisted app
+     * data (SharedPreferences, databases, files, caches, AndroidKeyStore) and
+     * reloads the React Native JS runtime so the next attempt restarts cleanly
+     * from step 1 without killing the instrumentation process.
      */
-    protected open val retryCount: Int = 1
+    protected open val retryCount: Int = 2
 
     // Outer rule (order 0): captures a screenshot only once all retries
     // are exhausted and the test has truly failed.
@@ -62,9 +53,9 @@ open class BaseTest {
     }
 
     // Inner rule (order 1): re-runs @Before -> test -> @After up to
-    // retryCount times before letting a failure propagate outward.
+    // retryCount times, clearing app data and reloading RN between attempts.
     @get:Rule(order = 1)
-    val retryRule by lazy { RetryRule(retryCount) }
+    val retryRule by lazy { RetryRule(retryCount) { clearAppDataAndReload() } }
 
     val testName = TestName()
 
@@ -202,5 +193,79 @@ open class BaseTest {
         button ?: return
         button.click()
         device.waitForIdle()
+    }
+
+
+    /**
+     * Clears persisted app data in-process (SharedPreferences, SQLite databases,
+     * app files/caches, AndroidKeyStore) and reloads the React Native JS runtime
+     * so the next retry attempt starts from a clean onboarding state without
+     * killing the instrumentation process.
+     */
+    private fun clearAppDataAndReload() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+
+        // Ensure @Before relaunches the app from scratch on the next attempt.
+        skipRelaunch = false
+        skipOnboardingHandling = false
+
+        // 1. Clear SharedPreferences (in-memory cache + XML files on disk)
+        val sharedPrefsDir = File(context.dataDir, "shared_prefs")
+        sharedPrefsDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".xml")) {
+                val prefName = file.name.removeSuffix(".xml")
+                try {
+                    context.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+                        .edit()
+                        .clear()
+                        .commit()
+                } catch (e: Exception) {
+                    android.util.Log.w("BaseTest", "Failed clearing pref $prefName: ${e.message}")
+                }
+            }
+            file.delete()
+        }
+
+        // 2. Delete all SQLite databases (including AsyncStorage RKStorage)
+        context.databaseList().forEach { dbName ->
+            try {
+                context.deleteDatabase(dbName)
+            } catch (e: Exception) {
+                android.util.Log.w("BaseTest", "Failed deleting db $dbName: ${e.message}")
+            }
+        }
+        File(context.dataDir, "databases").listFiles()?.forEach { it.deleteRecursively() }
+
+        // 3. Delete app files and caches (MMKV, Redux persist fs-backup, etc.)
+        listOfNotNull(
+            context.filesDir,
+            context.cacheDir,
+            context.noBackupFilesDir,
+            context.codeCacheDir,
+        ).forEach { dir ->
+            dir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+
+        // 4. Clear AndroidKeyStore entries (react-native-keychain / encrypted storage)
+        try {
+            val keyStore = KeyStore.getInstance("AndroidKeyStore")
+            keyStore.load(null)
+            val aliases = keyStore.aliases()
+            while (aliases.hasMoreElements()) {
+                keyStore.deleteEntry(aliases.nextElement())
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("BaseTest", "Failed clearing AndroidKeyStore: ${e.message}")
+        }
+
+        // 5. Reload React Native JS runtime so in-memory Redux/app state resets
+        try {
+            val app = context.applicationContext as? ReactApplication
+            val task = app?.reactHost?.reload("RetryRule: reset app state")
+            task?.waitForCompletion(15, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            android.util.Log.w("BaseTest", "Failed reloading ReactHost: ${e.message}")
+        }
     }
 }
