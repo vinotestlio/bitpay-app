@@ -19,12 +19,43 @@ class SellPage {
       NSPredicate(format: "label == 'Choose Crypto'")
     ).firstMatch
   }
-  
+
+  var amountKeypadKey: XCUIElement {
+    app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label == '5' OR identifier == '5'"))
+      .firstMatch
+  }
+
+  var selectedBitcoinCurrency: XCUIElement {
+    app.descendants(matching: .any)
+      .matching(
+        NSPredicate(
+          format: "label == 'Bitcoin' OR label CONTAINS 'Bitcoin, BTC' OR label CONTAINS 'BTC'"
+        )
+      )
+      .firstMatch
+  }
 
   // MARK: - Validations
 
   func isSellPageTitleDisplayed(timeout: TimeInterval = 180) -> Bool {
     return sellTitle.waitForExistence(timeout: timeout)
+  }
+
+  /// Sell screen from Wallet View: amount keypad plus a currency selector.
+  func isSellAmountAndCurrencyScreenDisplayed(timeout: TimeInterval = 90) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+      let amountReady = amountKeypadKey.exists
+      let currencyReady =
+        selectedBitcoinCurrency.exists || chooseCrypto.exists
+      if amountReady && currencyReady {
+        return true
+      }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+    }
+    return amountKeypadKey.exists
+      && (selectedBitcoinCurrency.exists || chooseCrypto.exists)
   }
   
   func tapChooseCrypto() {
