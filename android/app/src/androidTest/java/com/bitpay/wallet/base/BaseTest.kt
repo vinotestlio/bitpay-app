@@ -10,7 +10,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import com.bitpay.wallet.pages.OnboardingPage
-import com.facebook.react.ReactApplication
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.rules.TestWatcher
@@ -21,6 +20,10 @@ import org.junit.Rule
 import androidx.test.uiautomator.Until
 import androidx.test.uiautomator.By
 import com.bitpay.wallet.utils.RetryRule
+import com.bitpay.wallet.MainActivity
+import com.bitpay.wallet.MainApplication
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.After
 import org.junit.rules.TestName
 import java.io.File
@@ -36,10 +39,11 @@ open class BaseTest {
 
     /**
      * Number of attempts for this test class. Defaults to 2 (1 initial run +
-     * 1 retry). Before each retry, [clearAppDataAndReload] wipes persisted app
-     * data (SharedPreferences, databases, files, caches, AndroidKeyStore) and
-     * reloads the React Native JS runtime so the next attempt restarts cleanly
-     * from step 1 without killing the instrumentation process.
+     * 1 retry). Before each retry, [clearAppDataAndReload] closes the app,
+     * destroys the React Native instance and wipes persisted app data
+     * (SharedPreferences, databases, files incl. MMKV, caches, AndroidKeyStore)
+     * so the next attempt restarts cleanly from step 1 without killing the
+     * instrumentation process.
      */
     protected open val retryCount: Int = 2
 
@@ -96,7 +100,32 @@ open class BaseTest {
         // render the JS bundle. Give RN's startup a generous window before any
         // test attempts its first onView() lookup, rather than racing ahead.
         device?.wait(Until.hasObject(By.pkg("com.bitpay.wallet").depth(0)), 20000)
+
+        // LaunchActivity skips starting MainActivity while MainApplication still
+        // lists one in its back stack; start it directly if nothing resumed.
+        if (!waitForResumedActivity(10_000)) {
+            android.util.Log.w("BaseTest", "No resumed activity after launch — starting MainActivity directly")
+            val mainIntent = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            context.startActivity(mainIntent)
+            waitForResumedActivity(20_000)
+        }
         Thread.sleep(2000)
+    }
+
+    private fun waitForResumedActivity(timeoutMs: Long): Boolean {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            var resumed = false
+            instrumentation.runOnMainSync {
+                resumed = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED).isNotEmpty()
+            }
+            if (resumed) return true
+            Thread.sleep(250)
+        }
+        return false
     }
 
     /**
@@ -197,20 +226,52 @@ open class BaseTest {
 
 
     /**
-     * Clears persisted app data in-process (SharedPreferences, SQLite databases,
-     * app files/caches, AndroidKeyStore) and reloads the React Native JS runtime
-     * so the next retry attempt starts from a clean onboarding state without
-     * killing the instrumentation process.
+     * Resets the app in-process so the next retry attempt starts from a clean
+     * onboarding state without killing the instrumentation process:
+     * closes all activities, destroys the React Native instance (which also
+     * releases MMKV's in-memory caches), then clears persisted app data
+     * (SharedPreferences, SQLite databases, files/caches, AndroidKeyStore).
+     * The next @Before launchApp() creates a fresh activity and JS runtime.
      */
     private fun clearAppDataAndReload() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val app = context.applicationContext as MainApplication
 
         // Ensure @Before relaunches the app from scratch on the next attempt.
         skipRelaunch = false
         skipOnboardingHandling = false
 
-        // 1. Clear SharedPreferences (in-memory cache + XML files on disk)
+        // 1. Finish every activity and wait until MainActivity is destroyed;
+        // otherwise LaunchActivity won't start a new one on relaunch.
+        instrumentation.runOnMainSync {
+            val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+            listOf(Stage.RESUMED, Stage.PAUSED, Stage.STOPPED, Stage.STARTED, Stage.CREATED)
+                .flatMap { monitor.getActivitiesInStage(it) }
+                .forEach { it.finish() }
+        }
+        val closeDeadline = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < closeDeadline) {
+            var stillOpen = true
+            instrumentation.runOnMainSync {
+                stillOpen = app.isActivityInBackStack(MainActivity::class.java)
+            }
+            if (!stillOpen) break
+            Thread.sleep(250)
+        }
+        instrumentation.waitForIdleSync()
+
+        // 2. Destroy the React Native instance so JS stops writing to storage
+        // and MMKV drops its in-memory state before the files are deleted.
+        try {
+            app.reactHost
+                .destroy("RetryRule: reset app state", null)
+                .waitForCompletion(30, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            android.util.Log.w("BaseTest", "Failed destroying ReactHost: ${e.message}")
+        }
+
+        // 3. Clear SharedPreferences (in-memory cache + XML files on disk)
         val sharedPrefsDir = File(context.dataDir, "shared_prefs")
         sharedPrefsDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name.endsWith(".xml")) {
@@ -227,7 +288,7 @@ open class BaseTest {
             file.delete()
         }
 
-        // 2. Delete all SQLite databases (including AsyncStorage RKStorage)
+        // 4. Delete all SQLite databases (including AsyncStorage RKStorage)
         context.databaseList().forEach { dbName ->
             try {
                 context.deleteDatabase(dbName)
@@ -237,7 +298,7 @@ open class BaseTest {
         }
         File(context.dataDir, "databases").listFiles()?.forEach { it.deleteRecursively() }
 
-        // 3. Delete app files and caches (MMKV, Redux persist fs-backup, etc.)
+        // 5. Delete app files and caches (MMKV, Redux persist fs-backup, etc.)
         listOfNotNull(
             context.filesDir,
             context.cacheDir,
@@ -247,25 +308,14 @@ open class BaseTest {
             dir.listFiles()?.forEach { it.deleteRecursively() }
         }
 
-        // 4. Clear AndroidKeyStore entries (react-native-keychain / encrypted storage)
+        // 6. Clear AndroidKeyStore entries (react-native-keychain / encrypted storage)
         try {
             val keyStore = KeyStore.getInstance("AndroidKeyStore")
             keyStore.load(null)
-            val aliases = keyStore.aliases()
-            while (aliases.hasMoreElements()) {
-                keyStore.deleteEntry(aliases.nextElement())
-            }
+            val aliases = keyStore.aliases().toList()
+            aliases.forEach { keyStore.deleteEntry(it) }
         } catch (e: Exception) {
             android.util.Log.w("BaseTest", "Failed clearing AndroidKeyStore: ${e.message}")
-        }
-
-        // 5. Reload React Native JS runtime so in-memory Redux/app state resets
-        try {
-            val app = context.applicationContext as? ReactApplication
-            val task = app?.reactHost?.reload("RetryRule: reset app state")
-            task?.waitForCompletion(15, TimeUnit.SECONDS)
-        } catch (e: Exception) {
-            android.util.Log.w("BaseTest", "Failed reloading ReactHost: ${e.message}")
         }
     }
 }
