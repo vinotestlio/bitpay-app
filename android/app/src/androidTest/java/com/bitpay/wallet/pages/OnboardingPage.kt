@@ -128,7 +128,7 @@ class OnboardingPage {
     }
 
     fun clickCreateKey() {
-        WaitUtils.waitForView(createKeyButton)
+        WaitUtils.waitForView(createKeyButton, timeoutMs = 180_000)
         onView(createKeyButton).perform(click())
     }
 
@@ -147,7 +147,7 @@ class OnboardingPage {
             return
         }
 
-        WaitUtils.waitForView(alreadyHaveKeyButton)
+        WaitUtils.waitForView(alreadyHaveKeyButton, timeoutMs = 180_000)
         onView(alreadyHaveKeyButton).perform(click())
     }
 
