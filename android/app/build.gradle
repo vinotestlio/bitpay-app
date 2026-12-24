@@ -3,6 +3,7 @@ apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
 apply plugin: 'com.google.gms.google-services'
 import com.android.build.api.variant.FilterConfiguration
+import groovy.xml.XmlSlurper
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.CacheableTask
@@ -333,5 +334,64 @@ androidComponents {
         variant.sources.java?.addGeneratedSourceDirectory(generateHashTask) {
             it.outputDirectory
         }
+    }
+}
+
+// Re-runs failed instrumented tests in a fresh app process with cleared data.
+// An in-process retry (JUnit rule) can't reset the app: the wallet vault's
+// startup accepts only one cold start per native process. Override with
+// -PconnectedTestRetries=N (0 disables).
+def connectedTestRetries = (project.findProperty('connectedTestRetries') ?: '1').toString().toInteger()
+def testServicesApks = configurations.named('androidTestUtil')
+tasks.matching { it.name == 'connectedDebugAndroidTest' }.configureEach { task ->
+    if (connectedTestRetries < 1) return
+
+    def adb = "${android.sdkDirectory}/platform-tools/adb"
+    def appApk = layout.buildDirectory.file('outputs/apk/debug/app-debug.apk')
+    def testApk = layout.buildDirectory.file('outputs/apk/androidTest/debug/app-debug-androidTest.apk')
+    def appId = android.defaultConfig.applicationId
+    def runner = "${appId}.test/${android.defaultConfig.testInstrumentationRunner}"
+    def startedAt = 0L
+
+    task.ignoreFailures = true
+    task.doFirst { startedAt = System.currentTimeMillis() }
+    task.doLast {
+        def run = { List<String> cmd ->
+            def proc = new ProcessBuilder(cmd.collect { it.toString() }).redirectErrorStream(true).start()
+            def out = proc.inputStream.text
+            proc.waitFor()
+            out
+        }
+
+        def reports = task.resultsDir.get().asFile.listFiles()?.findAll {
+            it.name.startsWith('TEST-') && it.name.endsWith('.xml') && it.lastModified() >= startedAt
+        } ?: []
+        if (reports.isEmpty()) {
+            throw new GradleException("connectedDebugAndroidTest produced no results in ${task.resultsDir.get()}")
+        }
+        def failed = reports.collectMany { file ->
+            new XmlSlurper().parse(file).'**'.findAll { node ->
+                node.name() == 'testcase' && (node.failure.size() > 0 || node.error.size() > 0)
+            }.collect { "${it.@classname}#${it.@name}".toString() }
+        }.unique()
+        if (failed.isEmpty()) return
+
+        def stillFailing = failed.findAll { testName ->
+            (1..connectedTestRetries).every { attempt ->
+                task.logger.lifecycle("Retrying ${testName} (attempt ${attempt}/${connectedTestRetries}) with cleared app data")
+                run([adb, 'shell', 'pm', 'clear', appId])
+                testServicesApks.get().files.each { run([adb, 'install', '-r', '-t', '-g', it]) }
+                run([adb, 'shell', 'appops', 'set', 'androidx.test.services', 'MANAGE_EXTERNAL_STORAGE', 'allow'])
+                run([adb, 'install', '-r', '-t', '-g', appApk.get().asFile])
+                run([adb, 'install', '-r', '-t', '-g', testApk.get().asFile])
+                def out = run([adb, 'shell', 'am', 'instrument', '-w', '-e', 'class', testName, runner])
+                task.logger.lifecycle(out)
+                !out.contains('OK (1 test)')
+            }
+        }
+        if (!stillFailing.isEmpty()) {
+            throw new GradleException("Instrumented tests failed after ${connectedTestRetries} retry(s): ${stillFailing.join(', ')}")
+        }
+        task.logger.lifecycle("All failed tests passed on retry: ${failed.join(', ')}")
     }
 }

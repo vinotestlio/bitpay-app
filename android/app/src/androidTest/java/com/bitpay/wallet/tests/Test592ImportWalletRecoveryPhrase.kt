@@ -56,7 +56,7 @@ class Test592ImportWalletRecoveryPhrase : BaseTest() {
         }
 
         allureStep("Enter Pin") {
-            keyboardPage.enterAmount(pinCode)
+            keyboardPage.enterPin(pinCode)
         }
 
         allureStep("Verify Confirm pin screen is displayed") {
@@ -67,7 +67,7 @@ class Test592ImportWalletRecoveryPhrase : BaseTest() {
         }
 
         allureStep("Confirm Pin") {
-            keyboardPage.enterAmount(pinCode)
+            keyboardPage.enterPin(pinCode)
         }
 
         allureStep("Check all three 'I understand' checkboxes") {

@@ -65,7 +65,7 @@ class Test593SendBTC : BaseTest() {
         }
 
         allureStep("Enter Pin") {
-            keyboardPage.enterAmount(pinCode)
+            keyboardPage.enterPin(pinCode)
         }
 
         allureStep("Verify Confirm pin screen is displayed") {
@@ -76,7 +76,7 @@ class Test593SendBTC : BaseTest() {
         }
 
         allureStep("Confirm Pin") {
-            keyboardPage.enterAmount(pinCode)
+            keyboardPage.enterPin(pinCode)
         }
 
         allureStep("Check all three 'I understand' checkboxes") {
@@ -95,7 +95,7 @@ class Test593SendBTC : BaseTest() {
 
         allureStep("Enter pin code if screen is present") {
             if (onboardingPage.waitForEnterYourPinScreenIsDisplayed(timeoutMs = 15000)) {
-                keyboardPage.enterAmount(pinCode)
+                keyboardPage.enterPin(pinCode)
             }
         }
 

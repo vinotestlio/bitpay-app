@@ -27,6 +27,10 @@ class WalletViewPage {
     private val myKeyText = withText("My Key")
     private val bitcoinText = withText("Bitcoin")
     private val walletViewScreen = withTestId("wallet-balance-toggle")
+    private val buyButton = allOf(withTestId("buy-button"), isDisplayed())
+    private val sellButton = allOf(withTestId("sell-button"), isDisplayed())
+    private val swapButton = allOf(withTestId("swap-button"), isDisplayed())
+    private val sendButton = allOf(withTestId("send-button"), isDisplayed())
     // withIndex keeps a match counter, so each lookup needs a fresh matcher.
     private fun receivedBtn() = withIndex(
         allOf(
@@ -78,6 +82,26 @@ class WalletViewPage {
     fun clickReceived() {
         WaitUtils.waitForView(receivedBtn())
         onView(receivedBtn()).perform(click())
+    }
+
+    fun clickBuy() {
+        WaitUtils.waitForView(buyButton)
+        onView(buyButton).perform(click())
+    }
+
+    fun clickSell() {
+        WaitUtils.waitForView(sellButton)
+        onView(sellButton).perform(click())
+    }
+
+    fun clickSwap() {
+        WaitUtils.waitForView(swapButton)
+        onView(swapButton).perform(click())
+    }
+
+    fun clickSend() {
+        WaitUtils.waitForViewEnabled(sendButton)
+        onView(sendButton).perform(click())
     }
 
     fun waitForReceivedPageToLoad() {

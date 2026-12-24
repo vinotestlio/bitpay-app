@@ -1,6 +1,5 @@
 package com.bitpay.wallet.base
 
-import android.content.Context
 import android.content.Intent
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
@@ -21,14 +20,10 @@ import androidx.test.uiautomator.Until
 import androidx.test.uiautomator.By
 import com.bitpay.wallet.utils.RetryRule
 import com.bitpay.wallet.MainActivity
-import com.bitpay.wallet.MainApplication
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import org.junit.After
 import org.junit.rules.TestName
-import java.io.File
-import java.security.KeyStore
-import java.util.concurrent.TimeUnit
 
 open class BaseTest {
 
@@ -38,17 +33,13 @@ open class BaseTest {
     }
 
     /**
-     * Number of attempts for this test class. Defaults to 2 (1 initial run +
-     * 1 retry). Before each retry, [clearAppDataAndReload] closes the app,
-     * destroys the React Native instance and wipes persisted app data
-     * (SharedPreferences, databases, files incl. MMKV, caches, AndroidKeyStore)
-     * so the next attempt restarts cleanly from step 1 without killing the
-     * instrumentation process.
+     * In-process attempts for this test class. Keep at 1: a retry in the same
+     * process can't reset the app (the wallet vault allows one cold start per
+     * process). Failed tests are retried with cleared data in a fresh process
+     * by the connectedDebugAndroidTest retry in app/build.gradle.
      */
-    protected open val retryCount: Int = 2
+    protected open val retryCount: Int = 1
 
-    // Outer rule (order 0): captures a screenshot only once all retries
-    // are exhausted and the test has truly failed.
     @get:Rule(order = 0)
     val screenshotOnFailureRule = object : TestWatcher() {
         override fun failed(e: Throwable?, description: Description?) {
@@ -56,10 +47,8 @@ open class BaseTest {
         }
     }
 
-    // Inner rule (order 1): re-runs @Before -> test -> @After up to
-    // retryCount times, clearing app data and reloading RN between attempts.
     @get:Rule(order = 1)
-    val retryRule by lazy { RetryRule(retryCount) { clearAppDataAndReload() } }
+    val retryRule by lazy { RetryRule(retryCount) }
 
     val testName = TestName()
 
@@ -91,6 +80,19 @@ open class BaseTest {
         }
 
         device?.let { if (!it.isScreenOn) it.wakeUp() }
+
+        // API 37+ blocks connections to Metro on the host (10.0.2.2) without
+        // this runtime permission, and every test install resets it.
+        if (android.os.Build.VERSION.SDK_INT >= 37) {
+            try {
+                instrumentation.uiAutomation.grantRuntimePermission(
+                    context.packageName,
+                    "android.permission.ACCESS_LOCAL_NETWORK",
+                )
+            } catch (e: Exception) {
+                android.util.Log.w("BaseTest", "Could not grant ACCESS_LOCAL_NETWORK: ${e.message}")
+            }
+        }
 
         val intent = context.packageManager.getLaunchIntentForPackage("com.bitpay.wallet")
         intent!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -224,98 +226,4 @@ open class BaseTest {
         device.waitForIdle()
     }
 
-
-    /**
-     * Resets the app in-process so the next retry attempt starts from a clean
-     * onboarding state without killing the instrumentation process:
-     * closes all activities, destroys the React Native instance (which also
-     * releases MMKV's in-memory caches), then clears persisted app data
-     * (SharedPreferences, SQLite databases, files/caches, AndroidKeyStore).
-     * The next @Before launchApp() creates a fresh activity and JS runtime.
-     */
-    private fun clearAppDataAndReload() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val context = instrumentation.targetContext
-        val app = context.applicationContext as MainApplication
-
-        // Ensure @Before relaunches the app from scratch on the next attempt.
-        skipRelaunch = false
-        skipOnboardingHandling = false
-
-        // 1. Finish every activity and wait until MainActivity is destroyed;
-        // otherwise LaunchActivity won't start a new one on relaunch.
-        instrumentation.runOnMainSync {
-            val monitor = ActivityLifecycleMonitorRegistry.getInstance()
-            listOf(Stage.RESUMED, Stage.PAUSED, Stage.STOPPED, Stage.STARTED, Stage.CREATED)
-                .flatMap { monitor.getActivitiesInStage(it) }
-                .forEach { it.finish() }
-        }
-        val closeDeadline = System.currentTimeMillis() + 15_000
-        while (System.currentTimeMillis() < closeDeadline) {
-            var stillOpen = true
-            instrumentation.runOnMainSync {
-                stillOpen = app.isActivityInBackStack(MainActivity::class.java)
-            }
-            if (!stillOpen) break
-            Thread.sleep(250)
-        }
-        instrumentation.waitForIdleSync()
-
-        // 2. Destroy the React Native instance so JS stops writing to storage
-        // and MMKV drops its in-memory state before the files are deleted.
-        try {
-            app.reactHost
-                .destroy("RetryRule: reset app state", null)
-                .waitForCompletion(30, TimeUnit.SECONDS)
-        } catch (e: Exception) {
-            android.util.Log.w("BaseTest", "Failed destroying ReactHost: ${e.message}")
-        }
-
-        // 3. Clear SharedPreferences (in-memory cache + XML files on disk)
-        val sharedPrefsDir = File(context.dataDir, "shared_prefs")
-        sharedPrefsDir.listFiles()?.forEach { file ->
-            if (file.isFile && file.name.endsWith(".xml")) {
-                val prefName = file.name.removeSuffix(".xml")
-                try {
-                    context.getSharedPreferences(prefName, Context.MODE_PRIVATE)
-                        .edit()
-                        .clear()
-                        .commit()
-                } catch (e: Exception) {
-                    android.util.Log.w("BaseTest", "Failed clearing pref $prefName: ${e.message}")
-                }
-            }
-            file.delete()
-        }
-
-        // 4. Delete all SQLite databases (including AsyncStorage RKStorage)
-        context.databaseList().forEach { dbName ->
-            try {
-                context.deleteDatabase(dbName)
-            } catch (e: Exception) {
-                android.util.Log.w("BaseTest", "Failed deleting db $dbName: ${e.message}")
-            }
-        }
-        File(context.dataDir, "databases").listFiles()?.forEach { it.deleteRecursively() }
-
-        // 5. Delete app files and caches (MMKV, Redux persist fs-backup, etc.)
-        listOfNotNull(
-            context.filesDir,
-            context.cacheDir,
-            context.noBackupFilesDir,
-            context.codeCacheDir,
-        ).forEach { dir ->
-            dir.listFiles()?.forEach { it.deleteRecursively() }
-        }
-
-        // 6. Clear AndroidKeyStore entries (react-native-keychain / encrypted storage)
-        try {
-            val keyStore = KeyStore.getInstance("AndroidKeyStore")
-            keyStore.load(null)
-            val aliases = keyStore.aliases().toList()
-            aliases.forEach { keyStore.deleteEntry(it) }
-        } catch (e: Exception) {
-            android.util.Log.w("BaseTest", "Failed clearing AndroidKeyStore: ${e.message}")
-        }
-    }
 }

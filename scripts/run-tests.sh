@@ -11,7 +11,11 @@ for TEST_CLASS in \
   "Test594SwapBTC" \
   "Test595SellBTC" \
   "Test596BuyBTC" \
-  "Test724BTCWalletView"
+  "Test724BTCWalletView" \
+  "Test725BuyBTCFromWalletView" \
+  "Test726SellBTCFromWalletView" \
+  "Test727SwapBTCFromWalletView" \
+  "Test728SendBTCFromWalletView"
 do
   echo "=== Clearing state before $TEST_CLASS ==="
   adb shell pm clear com.bitpay.wallet || true
